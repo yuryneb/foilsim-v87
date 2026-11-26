@@ -2,6 +2,11 @@ name: Publish FoilSim
 on:
   push:
     branches: [main]
+    paths:
+      - dist/**
+      - foilsim-v*-web.zip
+      - foilsim-v88-pages.zip
+      - .github/workflows/static.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,13 +24,48 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/configure-pages@v5
-      - name: Assemble FoilSim V88
+      - name: Assemble and verify the game
+        id: build
+        shell: bash
         run: |
-          unzip -q foilsim-v87-web.zip -d _site
-          unzip -oq foilsim-v88-pages.zip -d _site
-          grep -q 'data-build="V88"' _site/index.html
+          if [[ -f dist/index.html ]]; then
+            cp -a dist _site
+          else
+            archive=$(git ls-files -- "foilsim-v*-web.zip" | grep -E "^foilsim-v[0-9]+-web\.zip$" | sort -V | tail -n 1)
+            [[ -n "$archive" ]]
+            unzip -q "$archive" -d _site
+            expected=V${archive#foilsim-v}
+            expected=${expected%-web.zip}
+            if [[ "$archive" == foilsim-v87-web.zip && -f foilsim-v88-pages.zip ]]; then
+              unzip -oq foilsim-v88-pages.zip -d _site
+              expected=V88
+            fi
+          fi
+          test -s _site/index.html
+          test -s _site/bootstrap.mjs
+          test -s _site/game.js
+          version=$(sed -nE 's/.*data-build="(V[0-9]+)".*/\1/p' _site/index.html)
+          [[ "$version" =~ ^V[0-9]+$ ]]
+          [[ "$version" == "${expected:-$version}" ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
       - uses: actions/deploy-pages@v4
         id: deployment
+      - name: Check the public version
+        env:
+          SITE_URL: ${{ steps.deployment.outputs.page_url }}
+          VERSION: ${{ steps.build.outputs.version }}
+        shell: bash
+        run: |
+          for attempt in {1..8}; do
+            if curl -fsS --max-time 8 "$SITE_URL?build=$GITHUB_SHA" -o /tmp/foilsim-live.html &&
+              grep -Fq "data-build=\"$VERSION\"" /tmp/foilsim-live.html; then
+              echo "$VERSION is live at $SITE_URL"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Expected $VERSION at $SITE_URL" >&2
+          exit 1
